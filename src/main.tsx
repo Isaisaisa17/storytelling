@@ -117,9 +117,8 @@ function App() {
         </section>
         <form noValidate className="join-panel" onSubmit={e => { e.preventDefault(); send({ type: 'join', room: room.trim().toLowerCase(), nickname }); }}>
           <label htmlFor="nickname">{t.nickname}</label><input id="nickname" autoComplete="nickname" maxLength={32} required value={nickname} onChange={e => setNickname(e.target.value)} placeholder={t.nicknamePlaceholder} disabled={!ready} />
-          <button className="primary" type="button" disabled={disabled || !nickname.trim()} onClick={() => send({ type: 'create', nickname })}>{t.create}<span aria-hidden="true">↗</span></button>
-          <div className="divider"><span>{t.or}</span></div>
           <label htmlFor="room">{t.roomName}</label><input id="room" autoCapitalize="none" autoCorrect="off" spellCheck={false} required maxLength={100} value={room} onChange={e => setRoom(e.target.value)} placeholder={t.roomPlaceholder} disabled={!ready} />
+          <button className="primary" type="button" disabled={disabled || !nickname.trim()} onClick={() => send({ type: 'create', nickname })}>{t.create}<span aria-hidden="true">↗</span></button>
           <button className="secondary" disabled={disabled || !nickname.trim() || !room.trim()}>{t.join}<span aria-hidden="true">→</span></button>
         </form>
       </div> : <>

@@ -276,20 +276,6 @@ main {
 .text-button:enabled:hover {
   background:#e9edfc;
 }
-.divider {
-  display:flex;
-  align-items:center;
-  gap:12px;
-  color:#647089;
-  font-size:.8rem;
-  margin:16px 0;
-}
-.divider:before,.divider:after {
-  content:"";
-  height:1px;
-  flex:1;
-  background:#dfe3f1;
-}
 .privacy {
   font-size:.78rem;
   color:#637467;
