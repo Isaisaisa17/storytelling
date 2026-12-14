@@ -32,6 +32,211 @@ test('every pair uses deck positions for discussion threshold and correct means'
     } else assert.deepEqual(result.votes, [{ nickname: 'Alex', vote: low }, { nickname: 'Bea', vote: high }]);
   }
 });
+
+test('viewer joins expose roles without votes, credentials, or missing-vote obligations', () => {
+  const { rooms, a, b } = setup();
+  const viewer = new Client(rooms);
+  viewer.act({ type: 'join', room: a.state.room, nickname: 'Watcher', role: 'viewer' });
+
+  assert.equal(viewer.state.missing, 2);
+  assert.deepEqual(viewer.state.participants.map(p => p.role), ['participant', 'participant', 'viewer']);
+  assert.equal(viewer.state.ownVote, null);
+  assert.equal(viewer.state.participants.at(-1)?.waiting, false);
+  assert.deepEqual(Object.keys(viewer.credentials!).sort(), ['participantId', 'room', 'token']);
+  assert.deepEqual(Object.keys(viewer.state.participants.at(-1)!).sort(), ['connected', 'id', 'nickname', 'role', 'waiting']);
+
+  a.vote(20);
+  assert.equal(viewer.state.missing, 1);
+  assert.equal(viewer.state.ownVote, null);
+  assert.equal(viewer.state.result, null);
+  assert.equal(b.state.ownVote, null);
+  assert.ok(!JSON.stringify(viewer.state).includes('token'));
+});
+
+test('invalid join roles and forged viewer creation fail before mutation or broadcast', () => {
+  const { rooms, a, b } = setup();
+  const c = new Client(rooms);
+
+  for (const role of ['owner', '', null, 0, true, {}, []]) {
+    for (const type of ['join', 'create']) {
+      const state = structuredClone(a.state);
+      const count = a.messages.length;
+      const otherCount = b.messages.length;
+
+      c.act({ type, room: a.state.room, nickname: 'New', role });
+      assert.equal(c.error, 'INVALID_MESSAGE');
+      assert.equal(c.credentials, undefined);
+      assert.equal(rooms.rooms.size, 1);
+      assert.deepEqual(a.state, state);
+      assert.equal(a.messages.length, count);
+      assert.equal(b.messages.length, otherCount);
+    }
+  }
+
+  c.act({ type: 'create', nickname: 'Watcher', role: 'viewer' });
+  assert.equal(c.error, 'INVALID_MESSAGE');
+  assert.equal(rooms.rooms.size, 1);
+
+  c.act({ type: 'join', room: a.state.room, nickname: 'Explicit', role: 'participant' });
+  assert.equal(c.state.participants.at(-1)?.role, 'participant');
+  assert.equal(c.state.missing, 3);
+});
+
+test('viewer action allowlist forbids mutation and broadcasts, including self-removal and forged roles', () => {
+  const { rooms, a, b } = setup();
+  const viewer = new Client(rooms);
+  viewer.act({ type: 'join', room: a.state.room, nickname: 'Watcher', role: 'viewer' });
+  const before = structuredClone(viewer.state);
+  const credentials = { ...viewer.credentials! };
+
+  for (const action of [
+    { type: 'vote', vote: 8, roundId: before.roundId, role: 'participant' },
+    { type: 'vote', vote: 0, roundId: 'stale' },
+    { type: 'reset', roundId: before.roundId },
+    { type: 'remove', participantId: a.state.selfId },
+    { type: 'remove', participantId: before.selfId },
+    { type: 'remove', participantId: 'missing' },
+    { type: 'create', nickname: 'New' },
+    { type: 'join', room: before.room, nickname: 'New' },
+    { type: 'resume', ...credentials, role: 'participant' },
+    { type: 'future-action' },
+  ]) {
+    const counts = [a.messages.length, b.messages.length, viewer.messages.length];
+    viewer.act(action);
+    assert.equal(viewer.error, 'FORBIDDEN');
+    assert.deepEqual(viewer.state, before);
+    assert.deepEqual(viewer.credentials, credentials);
+    assert.deepEqual(
+      [a.messages.length, b.messages.length, viewer.messages.length],
+      [counts[0], counts[1], counts[2] + 1],
+    );
+  }
+});
+
+test('viewer reveal requires participant votes and preserves round guards and results', () => {
+  for (const votes of [[3, 5], [1, 20]] as const) {
+    const { rooms, a, b } = setup();
+    const viewer = new Client(rooms);
+    viewer.act({ type: 'join', room: a.state.room, nickname: 'Watcher', role: 'viewer' });
+    const roundId = viewer.state.roundId;
+
+    viewer.reveal();
+    assert.equal(viewer.error, 'VOTES_MISSING');
+    assert.equal(a.state.revealed, false);
+
+    a.vote(votes[0]);
+    viewer.reveal();
+    assert.equal(viewer.error, 'VOTES_MISSING');
+
+    b.vote(votes[1]);
+    viewer.reveal();
+    assert.equal(viewer.state.revealed, true);
+    const expected = votes[0] === 3
+      ? { kind: 'agreement', votes: [3, 5], mean: 4 }
+      : {
+          kind: 'discussion',
+          votes: [{ nickname: 'Alex', vote: 1 }, { nickname: 'Bea', vote: 20 }],
+        };
+    assert.deepEqual(viewer.state.result, expected);
+    assert.deepEqual(a.state.result, expected);
+    assert.deepEqual(b.state.result, expected);
+    assert.equal(viewer.state.ownVote, null);
+    assert.equal(viewer.state.missing, 0);
+
+    const count = a.messages.length;
+    viewer.reveal();
+    assert.equal(viewer.error, 'ROUND_REVEALED');
+    assert.equal(a.messages.length, count);
+
+    const late = new Client(rooms);
+    late.act({ type: 'join', room: a.state.room, nickname: 'Late watcher', role: 'viewer' });
+    assert.equal(late.state.participants.at(-1)?.waiting, false);
+    assert.deepEqual(late.state.result, expected);
+
+    a.reset();
+    assert.equal(viewer.state.missing, 2);
+    assert.ok(viewer.state.participants.every(p => !p.waiting));
+
+    viewer.act({ type: 'reveal', roundId });
+    assert.equal(viewer.error, 'STALE_ROUND');
+    assert.equal(a.state.revealed, false);
+  }
+});
+
+test('viewer resume keeps server role across tabs, disconnects, removal and credential revocation', () => {
+  const { rooms, a, b } = setup();
+  const viewer = new Client(rooms);
+  viewer.act({ type: 'join', room: a.state.room, nickname: 'Watcher', role: 'viewer' });
+  const credentials = { ...viewer.credentials! };
+  const id = viewer.state.selfId;
+
+  const tab = new Client(rooms);
+  tab.act({ type: 'resume', ...credentials, role: 'participant' });
+  const self = () => tab.state.participants.find(p => p.id === id)!;
+  assert.equal(self().role, 'viewer');
+  assert.equal(tab.state.missing, 2);
+  tab.vote(8);
+  assert.equal(tab.error, 'FORBIDDEN');
+
+  rooms.disconnect(viewer);
+  assert.equal(self().connected, true);
+  assert.equal(a.state.missing, 2);
+  rooms.disconnect(tab);
+  assert.equal(a.state.participants.find(p => p.id === id)?.connected, false);
+  assert.equal(a.state.missing, 2);
+
+  const resumed = new Client(rooms);
+  resumed.act({ type: 'resume', ...credentials, role: 'owner' });
+  assert.equal(resumed.state.participants.find(p => p.id === id)?.role, 'viewer');
+  const second = new Client(rooms);
+  second.act({ type: 'resume', ...credentials });
+
+  const participantTab = new Client(rooms);
+  participantTab.act({ type: 'resume', ...b.credentials, role: 'viewer' });
+  assert.equal(participantTab.state.participants.find(p => p.id === b.state.selfId)?.role, 'participant');
+  participantTab.vote(3);
+  assert.equal(b.state.ownVote, 3);
+
+  a.act({ type: 'remove', participantId: id });
+  for (const connection of [resumed, second]) {
+    assert.equal(connection.messages.at(-1)?.type, 'removed');
+    assert.equal(connection.credentials, undefined);
+    connection.reveal();
+    assert.equal(connection.error, 'NOT_MEMBER');
+  }
+
+  const revoked = new Client(rooms);
+  revoked.act({ type: 'resume', ...credentials, role: 'participant' });
+  assert.equal(revoked.error, 'NOT_MEMBER');
+  assert.equal(a.state.participants.length, 2);
+});
+
+test('last remaining viewer can reveal an empty round and leave with all tabs revoked and room cleaned up', () => {
+  const { rooms, a, b } = setup();
+  const viewer = new Client(rooms);
+  viewer.act({ type: 'join', room: a.state.room, nickname: 'Watcher', role: 'viewer' });
+  const credentials = { ...viewer.credentials! };
+  const tab = new Client(rooms);
+  tab.act({ type: 'resume', ...credentials });
+
+  a.act({ type: 'leave' });
+  b.act({ type: 'leave' });
+  assert.equal(viewer.state.missing, 0);
+  assert.equal(viewer.state.participants.length, 1);
+  viewer.reveal();
+  assert.deepEqual(viewer.state.result, { kind: 'agreement', votes: [], mean: 0 });
+
+  viewer.act({ type: 'leave' });
+  for (const connection of [viewer, tab]) {
+    assert.equal(connection.messages.at(-1)?.type, 'left');
+    assert.equal(connection.credentials, undefined);
+  }
+  assert.equal(rooms.rooms.size, 0);
+  const revoked = new Client(rooms);
+  revoked.act({ type: 'resume', ...credentials });
+  assert.equal(revoked.error, 'NOT_MEMBER');
+});
+
 test('arithmetic mean rounds to at most two decimals', () => {
   const { rooms, a, b } = setup(); const c = new Client(rooms);
   c.act({ type: 'join', room: a.state.room, nickname: 'Chris' });
@@ -42,7 +247,7 @@ test('arithmetic mean rounds to at most two decimals', () => {
 test('snapshots do not expose others’ votes, credentials or individual voting flags', () => {
   const { a, b } = setup(); a.vote(20);
   assert.equal(b.state.ownVote, null); assert.equal(b.state.missing, 1); assert.equal(b.state.result, null);
-  assert.deepEqual(Object.keys(b.state.participants[0]).sort(), ['connected', 'id', 'nickname', 'waiting']);
+  assert.deepEqual(Object.keys(b.state.participants[0]).sort(), ['connected', 'id', 'nickname', 'role', 'waiting']);
   assert.deepEqual(Object.keys(b.state).sort(), ['room', 'roundId', 'selfId', 'participants', 'missing', 'ownVote', 'revealed', 'result'].sort());
   assert.ok(!JSON.stringify(b.state).includes('token'));
   b.reveal(); assert.equal(b.error, 'VOTES_MISSING');

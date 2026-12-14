@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { CARDS, type Action, type Credentials, type ErrorCode, type ServerMessage, type Snapshot } from '../shared/protocol';
-import { detectLanguage, dictionaries, formatMean, interpolate, type Language } from '../shared/i18n';
+import type { Action, Credentials, ErrorCode, ServerMessage, Snapshot } from '../shared/protocol';
+import { detectLanguage, dictionaries, interpolate, type Language } from '../shared/i18n';
+import { JoinRoomForm } from './components/JoinRoomForm';
+import { RoomHeader } from './components/RoomHeader';
+import { VotingPanel } from './components/VotingPanel';
+import { ParticipantList } from './components/ParticipantList';
 import './style.css';
 
 const storage = {
@@ -24,6 +28,7 @@ function App() {
   const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
   const [ready, setReady] = useState(false);
   const [nickname, setNickname] = useState('');
+  const [joinAsViewer, setJoinAsViewer] = useState(false);
   const [room, setRoom] = useState(new URLSearchParams(location.search).get('room') || '');
   const [error, setError] = useState<ErrorCode | 'removed' | null>(null);
   const [pending, setPending] = useState(false);
@@ -101,7 +106,8 @@ function App() {
   }
   const disabled = !ready || pending;
   const self = state?.participants.find(p => p.id === state.selfId);
-  const result = state?.result;
+  const isViewer = self?.role === 'viewer';
+
   return <>
     <header className="site-header">
       <div className="brand"><span className="brand-icon" aria-hidden="true">s<span>✳</span></span><span>Storytelling</span></div>
@@ -115,28 +121,61 @@ function App() {
           <p className="eyebrow">{t.planningPoker}</p><h1>{t.intro}</h1>
           <div className="illustration" aria-hidden="true"><span className="decor-card first">3<small>✳</small></span><span className="decor-card second">5<small>✳</small></span><span className="decor-card third">8<small>✳</small></span></div>
         </section>
-        <form noValidate className="join-panel" onSubmit={e => { e.preventDefault(); send({ type: 'join', room: room.trim().toLowerCase(), nickname }); }}>
-          <label htmlFor="nickname">{t.nickname}</label><input id="nickname" autoComplete="nickname" maxLength={32} required value={nickname} onChange={e => setNickname(e.target.value)} placeholder={t.nicknamePlaceholder} disabled={!ready} />
-          <label htmlFor="room">{t.roomName}</label><input id="room" autoCapitalize="none" autoCorrect="off" spellCheck={false} required maxLength={100} value={room} onChange={e => setRoom(e.target.value)} placeholder={t.roomPlaceholder} disabled={!ready} />
-          <button className="primary" type="button" disabled={disabled || !nickname.trim()} onClick={() => send({ type: 'create', nickname })}>{t.create}<span aria-hidden="true">↗</span></button>
-          <button className="secondary" disabled={disabled || !nickname.trim() || !room.trim()}>{t.join}<span aria-hidden="true">→</span></button>
-        </form>
+        <JoinRoomForm
+          language={language}
+          nickname={nickname}
+          room={room}
+          joinAsViewer={joinAsViewer}
+          ready={ready}
+          disabled={disabled}
+          onNicknameChange={setNickname}
+          onRoomChange={setRoom}
+          onViewerChange={setJoinAsViewer}
+          onJoin={() => send({
+            type: 'join',
+            room: room.trim().toLowerCase(),
+            nickname,
+            role: joinAsViewer ? 'viewer' : 'participant',
+          })}
+          onCreate={() => send({ type: 'create', nickname })}
+        />
       </div> : <>
-        <section className="room-header"><div><p className="eyebrow">{t.room}</p><h1 className="room-name">{state.room}</h1></div><div className="room-tools"><button className="secondary" disabled={!ready} onClick={copyInvite}>{copied ? t.copied : t.copy}</button><button className="text-button" disabled={disabled} onClick={() => setConfirmation({ text: 'leaveConfirm', action: { type: 'leave' } })}>{t.leave}</button></div></section>
+        <RoomHeader
+          language={language}
+          roomName={state.room}
+          isViewer={isViewer}
+          ready={ready}
+          disabled={disabled}
+          copied={copied}
+          onCopyInvite={copyInvite}
+          onLeave={() => setConfirmation({ text: 'leaveConfirm', action: { type: 'leave' } })}
+        />
         {copyLink && <div className="notice"><label htmlFor="invite">{t.copyFailed}</label><input id="invite" value={copyLink} readOnly onFocus={e => e.target.select()} /></div>}
-        <div className="room-layout"><section className={`voting-panel ${state.revealed && result ? `result-${result.kind}` : ''}`}>
-          {state.revealed ? <>
-            {self?.waiting && <div className="waiting-message"><strong>{t.waitingTitle}</strong></div>}
-            <h2 className="result-heading"><span className="result-symbol" aria-hidden="true">{result?.kind === 'discussion' ? '↔' : '✓'}</span>{result?.kind === 'discussion' ? t.discussion : t.agreement}</h2>
-            {result?.kind === 'discussion' ? <ul className="discussion-votes">{result.votes.map(v => <li key={v.nickname}><span>{v.nickname}</span><strong>{v.vote}</strong></li>)}</ul> : result?.votes.length ? <><div className="mean" role="group" aria-label={t.mean}><strong>{formatMean(result.mean, language)}</strong></div><div className="anonymous-votes" role="group" aria-label={t.anonymous}>{result.votes.map((v, i) => <span key={i}>{v}</span>)}</div></> : <p>{t.noVotes}</p>}
-          </> : <>
-            <h2>{t.choose}</h2>
-            <div className="cards" role="group" aria-label={t.choose}>{CARDS.map(card => <button key={card} className={`vote-card ${state.ownVote === card ? 'selected' : ''}`} aria-pressed={state.ownVote === card} aria-label={interpolate(t.cardLabel, { vote: card })} disabled={disabled || self?.waiting} onClick={() => send({ type: 'vote', roundId: state.roundId, vote: card })}><span>{card}</span></button>)}</div>
-            <p className="sr-only" aria-live="polite">{state.ownVote !== null ? interpolate(t.selected, { vote: state.ownVote }) : '\u00a0'}</p>
-            <div className="round-status" role="status"><span className="status-symbol" aria-hidden="true">{state.missing ? '◷' : '✓'}</span><div><strong>{state.missing ? interpolate(state.missing === 1 ? t.missingOne : t.missing, { count: state.missing }) : t.allReady}</strong></div></div>
-          </>}
-          <div className="round-actions">{!state.revealed && <button className="primary" disabled={disabled || state.missing !== 0 || self?.waiting} onClick={() => send({ type: 'reveal', roundId: state.roundId })}>{t.reveal}<span aria-hidden="true">↗</span></button>}<button className={state.revealed ? 'primary' : 'secondary'} disabled={disabled} onClick={() => setConfirmation({ text: 'resetConfirm', action: { type: 'reset', roundId: state.roundId } })}>{t.newRound}</button></div>
-        </section><aside className="participants"><div className="participants-heading"><h2>{t.team}</h2><span>{state.participants.length}</span></div><ul>{state.participants.map(p => <li key={p.id}><span className="avatar" aria-hidden="true">{p.nickname.slice(0, 1).toUpperCase()}</span><div className="participant-name"><strong>{p.nickname} {p.id === state.selfId && <small>({t.you})</small>}</strong><span>{p.waiting ? t.waiting : !p.connected ? t.offline : '\u00a0'}</span></div><button className="remove" aria-label={interpolate(t.remove, { name: p.nickname })} disabled={disabled} onClick={() => setConfirmation({ text: 'removeConfirm', name: p.nickname, action: { type: 'remove', participantId: p.id } })}><span aria-hidden="true">×</span></button></li>)}</ul></aside></div>
+        <div className="room-layout">
+          <VotingPanel
+            language={language}
+            state={state}
+            disabled={disabled}
+            onVote={card => send({ type: 'vote', roundId: state.roundId, vote: card })}
+            onReveal={() => send({ type: 'reveal', roundId: state.roundId })}
+            onNewRound={() => setConfirmation({
+              text: 'resetConfirm',
+              action: { type: 'reset', roundId: state.roundId },
+            })}
+          />
+          <ParticipantList
+            language={language}
+            participants={state.participants}
+            selfId={state.selfId}
+            isViewer={isViewer}
+            disabled={disabled}
+            onRemove={participant => setConfirmation({
+              text: 'removeConfirm',
+              name: participant.nickname,
+              action: { type: 'remove', participantId: participant.id },
+            })}
+          />
+        </div>
       </>}
     </main>
     <dialog ref={dialog} aria-labelledby="confirmation-title" onCancel={() => setConfirmation(null)} onClose={() => setConfirmation(null)}><h2 id="confirmation-title">{t.confirmation}</h2><p>{confirmation && interpolate(t[confirmation.text], { name: confirmation.name || '' })}</p><div className="dialog-actions"><button autoFocus className="secondary" onClick={() => setConfirmation(null)}>{t.cancel}</button><button className="primary" disabled={disabled} onClick={() => { if (confirmation) send(confirmation.action); setConfirmation(null); }}>{t.confirm}</button></div></dialog>

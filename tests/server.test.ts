@@ -22,7 +22,10 @@ async function client(url: string) {
       const message = messages.slice(from).find(predicate); if (message) return message;
       await new Promise(resolve => setTimeout(resolve, 5));
     }
-    throw new Error(`Timed out waiting for message: ${JSON.stringify(messages)}`);
+    throw new Error(`Timed out waiting for message: ${JSON.stringify(
+      messages,
+      (key, value) => key === 'token' ? '[redacted]' : value,
+    )}`);
   }
   return { ws, messages, wait,
     async act(action: Action) {
@@ -69,6 +72,64 @@ test('HTTP health and real WebSocket voting, privacy, reconnect, reset, removal,
     } finally { await fresh.stop(); }
   } finally { await app.stop(); }
 });
+
+test('real WebSocket viewer actions, reveal and authoritative reconnect role', async () => {
+  const app = await start();
+
+  try {
+    const a = await client(app.wsUrl);
+    const viewer = await client(app.wsUrl);
+    await a.act({ type: 'create', nickname: 'Alex' });
+    await viewer.act({ type: 'join', room: a.state().room, nickname: 'Watcher', role: 'viewer' });
+    const roundId = viewer.state().roundId;
+    assert.equal(viewer.state().missing, 1);
+
+    for (const action of [
+      { type: 'vote', roundId, vote: 8 },
+      { type: 'reset', roundId },
+      { type: 'remove', participantId: a.state().selfId },
+      { type: 'remove', participantId: viewer.state().selfId },
+    ] satisfies Action[]) {
+      assert.deepEqual(await viewer.act(action), { type: 'error', code: 'FORBIDDEN' });
+    }
+    assert.deepEqual(await viewer.act({ type: 'reveal', roundId }), { type: 'error', code: 'VOTES_MISSING' });
+
+    await a.act({ type: 'vote', roundId, vote: 5 });
+    await viewer.act({ type: 'reveal', roundId });
+    await a.wait(m => m.type === 'state' && m.state.revealed);
+    assert.deepEqual(a.state().result, { kind: 'agreement', votes: [5], mean: 5 });
+    assert.deepEqual(viewer.state().result, a.state().result);
+    assert.equal(viewer.state().ownVote, null);
+    assert.deepEqual(await viewer.act({ type: 'reveal', roundId }), { type: 'error', code: 'ROUND_REVEALED' });
+
+    const credentials = viewer.credentials();
+    await viewer.close();
+    await a.wait(m => m.type === 'state' && m.state.participants.some(
+      p => p.nickname === 'Watcher' && !p.connected,
+    ));
+    assert.equal(a.state().missing, 0);
+
+    const resumed = await client(app.wsUrl);
+    const forgedResume = { type: 'resume', ...credentials, role: 'participant' } as const;
+    await resumed.act(forgedResume);
+    assert.equal(resumed.state().participants.find(p => p.id === resumed.state().selfId)?.role, 'viewer');
+    assert.deepEqual(await resumed.act({ type: 'reset', roundId }), { type: 'error', code: 'FORBIDDEN' });
+
+    await a.act({ type: 'reset', roundId });
+    await resumed.wait(m => m.type === 'state' && m.state.roundId !== roundId);
+    assert.equal(resumed.state().missing, 1);
+    assert.deepEqual(await resumed.act({ type: 'reveal', roundId }), { type: 'error', code: 'STALE_ROUND' });
+
+    await resumed.act({ type: 'leave' });
+    await a.act({ type: 'leave' });
+    assert.equal(app.rooms.rooms.size, 0);
+    await resumed.close();
+    await a.close();
+  } finally {
+    await app.stop();
+  }
+});
+
 test('invalid JSON is structured; foreign WebSocket browser origins are rejected', async () => {
   const app = await start();
   try {

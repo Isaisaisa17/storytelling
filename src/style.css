@@ -243,6 +243,21 @@ main {
   flex-direction:column;
   gap:10px;
 }
+.viewer-option {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  min-height:44px;
+  cursor:pointer;
+}
+.viewer-option input[type="checkbox"] {
+  width:20px;
+  height:20px;
+  min-height:20px;
+  padding:0;
+  flex-shrink:0;
+  accent-color:#6250b8;
+}
 .join-panel .primary,.join-panel .secondary {
   width:100%;
   margin-top:6px;
